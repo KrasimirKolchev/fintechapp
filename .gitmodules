@@ -1,0 +1,21 @@
+[submodule "api-common"]
+	path = api-common
+	url = https://github.com/KrasimirKolchev/api-common.git
+[submodule "api-gateway"]
+	path = api-gateway
+	url = https://github.com/KrasimirKolchev/api-gateway.git
+[submodule "discovery-service"]
+	path = discovery-service
+	url = https://github.com/KrasimirKolchev/discovery-service.git
+[submodule "rates-service"]
+	path = rates-service
+	url = https://github.com/KrasimirKolchev/rates-service.git
+[submodule "trading-service"]
+	path = trading-service
+	url = https://github.com/KrasimirKolchev/trading-service.git
+[submodule "user-service"]
+	path = user-service
+	url = https://github.com/KrasimirKolchev/user-service.git
+[submodule "wallet-service"]
+	path = wallet-service
+	url = https://github.com/KrasimirKolchev/wallet-service.git

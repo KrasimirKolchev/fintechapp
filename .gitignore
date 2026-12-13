@@ -1,0 +1,20 @@
+﻿# Database persistence
+mysql_keycloak_data/
+
+# Java / Maven
+target/
+**/target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.iws
+*.ipr
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

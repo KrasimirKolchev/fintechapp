@@ -1,0 +1,559 @@
+x-base: &base
+  restart: unless-stopped
+  networks:
+    - microservices
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-spring-env: &spring-env
+  SPRING_PROFILES_ACTIVE: docker
+  EUREKA_USER: ${EUREKA_USER}
+  EUREKA_PASSWORD: ${EUREKA_PASSWORD}
+  TZ: UTC
+
+x-spring-healthcheck: &spring-healthcheck
+  test: ["CMD-SHELL", "wget -q --spider http://localhost:8080/actuator/health || exit 1"]
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 60s
+
+x-mysql-env: &mysql-env
+  MYSQL_USER: ${MYSQL_USER}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+  MYSQL_EXPORTER_PASSWORD: ${MYSQL_EXPORTER_PASSWORD}
+
+x-mysql-healthcheck: &mysql-healthcheck
+  test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 20s
+
+services:
+  mysql-exporter-config-init:
+    image: busybox:1.37
+    container_name: mysql-exporter-config-init
+    environment:
+      MYSQL_EXPORTER_PASSWORD: ${MYSQL_EXPORTER_PASSWORD}
+    command:
+      - sh
+      - -c
+      - |
+        printf '[client]\nuser=exporter\npassword=%s\n' \
+          "$$MYSQL_EXPORTER_PASSWORD" > /config/.my.cnf
+        chown 65534:65534 /config/.my.cnf
+        chmod 600 /config/.my.cnf
+    volumes:
+      - mysql_exporter_config:/config
+    restart: "no"
+    networks:
+      - microservices
+
+  mysql-rates-exporter:
+    <<: *base
+    image: prom/mysqld-exporter:v0.17.2
+    container_name: mysql-rates-exporter
+    command:
+      - --config.my-cnf=/etc/mysql-exporter/.my.cnf
+      - --mysqld.address=mysql-rates:3306
+    volumes:
+      - mysql_exporter_config:/etc/mysql-exporter:ro
+    depends_on:
+      mysql-rates:
+        condition: service_healthy
+      mysql-exporter-config-init:
+        condition: service_completed_successfully
+
+  mysql-wallets-exporter:
+    <<: *base
+    image: prom/mysqld-exporter:v0.17.2
+    container_name: mysql-wallets-exporter
+    command:
+      - --config.my-cnf=/etc/mysql-exporter/.my.cnf
+      - --mysqld.address=mysql-wallets:3306
+    volumes:
+      - mysql_exporter_config:/etc/mysql-exporter:ro
+    depends_on:
+      mysql-wallets:
+        condition: service_healthy
+      mysql-exporter-config-init:
+        condition: service_completed_successfully
+
+  mysql-users-exporter:
+    <<: *base
+    image: prom/mysqld-exporter:v0.17.2
+    container_name: mysql-users-exporter
+    command:
+      - --config.my-cnf=/etc/mysql-exporter/.my.cnf
+      - --mysqld.address=mysql-users:3306
+    volumes:
+      - mysql_exporter_config:/etc/mysql-exporter:ro
+    depends_on:
+      mysql-users:
+        condition: service_healthy
+      mysql-exporter-config-init:
+        condition: service_completed_successfully
+
+  mysql-trading-exporter:
+    <<: *base
+    image: prom/mysqld-exporter:v0.17.2
+    container_name: mysql-trading-exporter
+    command:
+      - --config.my-cnf=/etc/mysql-exporter/.my.cnf
+      - --mysqld.address=mysql-trading:3306
+    volumes:
+      - mysql_exporter_config:/etc/mysql-exporter:ro
+    depends_on:
+      mysql-trading:
+        condition: service_healthy
+      mysql-exporter-config-init:
+        condition: service_completed_successfully
+
+  redis-exporter:
+    <<: *base
+    image: oliver006/redis_exporter:v1.62.0
+    container_name: redis-exporter
+    command:
+      - --redis.addr=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  mysql-rates:
+    <<: *base
+    image: mysql:8.4
+    container_name: mysql-rates
+    ports:
+      - "127.0.0.1:3310:3306"
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: rates_db
+      TZ: UTC
+    healthcheck: *mysql-healthcheck
+    volumes:
+      - mysql_rates_data:/var/lib/mysql
+      - ./observability/mysql/init-exporter.sh:/docker-entrypoint-initdb.d/10-exporter.sh:ro
+
+  mysql-wallets:
+    <<: *base
+    image: mysql:8.4
+    container_name: mysql-wallets
+    ports:
+      - "127.0.0.1:3307:3306"
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: wallets_db
+      TZ: UTC
+    healthcheck: *mysql-healthcheck
+    volumes:
+      - mysql_wallets_data:/var/lib/mysql
+      - ./observability/mysql/init-exporter.sh:/docker-entrypoint-initdb.d/10-exporter.sh:ro
+
+  mysql-users:
+    <<: *base
+    image: mysql:8.4
+    container_name: mysql-users
+    ports:
+      - "127.0.0.1:3308:3306"
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: users_db
+      TZ: UTC
+    healthcheck: *mysql-healthcheck
+    volumes:
+      - mysql_user_data:/var/lib/mysql
+      - ./observability/mysql/init-exporter.sh:/docker-entrypoint-initdb.d/10-exporter.sh:ro
+
+  mysql-trading:
+    <<: *base
+    image: mysql:8.4
+    container_name: mysql-trading
+    ports:
+      - "127.0.0.1:3309:3306"
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: trading_db
+      TZ: UTC
+    healthcheck: *mysql-healthcheck
+    volumes:
+      - mysql_trading_data:/var/lib/mysql
+      - ./observability/mysql/init-exporter.sh:/docker-entrypoint-initdb.d/10-exporter.sh:ro
+
+  redis:
+    <<: *base
+    image: redis:7.4-alpine
+    container_name: redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+  kafka:
+    <<: *base
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    ports:
+      - "127.0.0.1:29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+  kafka-exporter:
+    <<: *base
+    image: danielqsj/kafka-exporter:v1.9.0
+    container_name: kafka-exporter
+    command:
+      - "--kafka.server=kafka:9092"
+    ports:
+      - "127.0.0.1:9308:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  kafka-ui:
+    <<: *base
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka-ui
+    ports:
+      - "127.0.0.1:8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  keycloak-postgres:
+    <<: *base
+    image: postgres:16-alpine
+    container_name: keycloak-postgres
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  keycloak:
+    <<: *base
+    image: quay.io/keycloak/keycloak:26.5.5
+    container_name: keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://keycloak:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_password
+      FINTECH_BACKEND_SECRET: ${FINTECH_BACKEND_SECRET}
+      WALLET_SERVICE_CLIENT_SECRET: ${WALLET_SERVICE_CLIENT_SECRET}
+      TRADING_SERVICE_CLIENT_SECRET: ${TRADING_SERVICE_CLIENT_SECRET}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./realms/:/opt/keycloak/data/import/:ro
+    mem_limit: 1g
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          grep -Eq '"status":[[:space:]]*"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+    depends_on:
+      keycloak-postgres:
+        condition: service_healthy
+
+  prometheus:
+    <<: *base
+    image: prom/prometheus:v3.13.1
+    container_name: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-remote-write-receiver"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:9090/-/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  loki:
+    <<: *base
+    image: grafana/loki:3.7.6
+    container_name: loki
+    command: ["-config.file=/etc/loki/local-config.yml"]
+    ports:
+      - "127.0.0.1:3100:3100"
+    volumes:
+      - ./observability/loki/local-config.yml:/etc/loki/local-config.yml:ro
+      - loki_data:/loki
+
+  tempo-init:
+    image: busybox:1.37
+    container_name: tempo-init
+    user: root
+    command: ["sh", "-c", "mkdir -p /var/tempo && chown -R 10001:10001 /var/tempo"]
+    volumes:
+      - tempo_data:/var/tempo
+    restart: "no"
+    networks:
+      - microservices
+
+  tempo:
+    <<: *base
+    image: grafana/tempo:2.10.0
+    container_name: tempo
+    command: ["-config.file=/etc/tempo.yml"]
+    ports:
+      - "127.0.0.1:3200:3200"
+    volumes:
+      - ./observability/tempo/tempo.yml:/etc/tempo.yml:ro
+      - tempo_data:/var/tempo
+    depends_on:
+      tempo-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+
+  otel-collector:
+    <<: *base
+    image: otel/opentelemetry-collector-contrib:0.158.0
+    container_name: otel-collector
+    command: ["--config=/etc/otel/otel-collector-config.yml"]
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./observability/otel/otel-collector-config.yml:/etc/otel/otel-collector-config.yml:ro
+    depends_on:
+      tempo:
+        condition: service_started
+
+  alloy:
+    <<: *base
+    image: grafana/alloy:v1.18.1
+    container_name: alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    ports:
+      - "127.0.0.1:12345:12345"
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      loki:
+        condition: service_started
+
+  grafana:
+    <<: *base
+    image: grafana/grafana:13.1.1
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
+
+  discovery-service:
+    <<: *base
+    image: krasimirkolchev/discovery-service:${TAG:-latest}
+    container_name: discovery-service
+    ports:
+      - "127.0.0.1:8761:8761"
+    environment:
+      <<: *spring-env
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8761/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  api-gateway:
+    <<: *base
+    image: krasimirkolchev/api-gateway:${TAG:-latest}
+    container_name: api-gateway
+    ports:
+      - "127.0.0.1:8181:8080"
+    environment:
+      <<: *spring-env
+    mem_limit: 512m
+    healthcheck: *spring-healthcheck
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  rates-service:
+    <<: *base
+    image: krasimirkolchev/rates-service:${TAG:-latest}
+    container_name: rates-service
+    environment:
+      <<: *spring-env
+      CMC_API_KEY: ${CMC_API_KEY}
+      BINANCE_API_KEY: ${BINANCE_API_KEY}
+      BINANCE_SECRET_KEY: ${BINANCE_SECRET_KEY}
+    mem_limit: 512m
+    healthcheck: *spring-healthcheck
+    depends_on:
+      mysql-rates:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      discovery-service:
+        condition: service_healthy
+
+  user-service:
+    <<: *base
+    image: krasimirkolchev/user-service:${TAG:-latest}
+    container_name: user-service
+    environment:
+      <<: *spring-env
+      FINTECH_BACKEND_SECRET: ${FINTECH_BACKEND_SECRET}
+    mem_limit: 512m
+    healthcheck: *spring-healthcheck
+    depends_on:
+      mysql-users:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      discovery-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  wallet-service:
+    <<: *base
+    image: krasimirkolchev/wallet-service:${TAG:-latest}
+    container_name: wallet-service
+    environment:
+      <<: *spring-env
+      WALLET_SERVICE_CLIENT_SECRET: ${WALLET_SERVICE_CLIENT_SECRET}
+    mem_limit: 512m
+    healthcheck: *spring-healthcheck
+    depends_on:
+      mysql-wallets:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      discovery-service:
+        condition: service_healthy
+
+  trading-service:
+    <<: *base
+    image: krasimirkolchev/trading-service:${TAG:-latest}
+    container_name: trading-service
+    environment:
+      <<: *spring-env
+      TRADING_SERVICE_CLIENT_SECRET: ${TRADING_SERVICE_CLIENT_SECRET}
+      OKX_API_KEY: ${OKX_API_KEY}
+      OKX_SECRET_KEY: ${OKX_SECRET_KEY}
+      OKX_PASSPHRASE: ${OKX_PASSPHRASE}
+      BINANCE_API_KEY: ${BINANCE_API_KEY}
+      BINANCE_SECRET_KEY: ${BINANCE_SECRET_KEY}
+    mem_limit: 768m
+    healthcheck: *spring-healthcheck
+    depends_on:
+      mysql-trading:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      discovery-service:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  grafana_data:
+  redis_data:
+  kafka_data:
+  mysql_rates_data:
+  mysql_wallets_data:
+  mysql_user_data:
+  mysql_trading_data:
+  prometheus_data:
+  loki_data:
+  tempo_data:
+  alloy_data:
+  mysql_exporter_config:
+
+networks:
+  microservices:
